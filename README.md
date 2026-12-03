@@ -375,23 +375,39 @@ takes 64. For every port of every mapping, for every protocol of it, the anchor
 holds a redirection and the translation that goes with it:
 
 ```
-rdr inet proto tcp from any to any port 8080 -> 10.88.0.2 port 80
+rdr inet proto tcp from any to self port 8080 -> 10.88.0.2 port 80
 nat on podman0 inet proto tcp from (podman0:network) to 10.88.0.2 port 80 -> (podman0)
+nat on podman0 inet proto tcp from (lo0) to 10.88.0.2 port 80 -> (podman0)
 ```
 
 The `rdr` rule sends the connection into the jail. It only redirects, so the
 filter rules of the host still see the translated connection and decide whether
-it gets through. `to any` is what a mapping without a `host_ip` (or with
-`0.0.0.0`) publishes on, a mapping with one names that address instead.
+it gets through. Its destination is `self`, the addresses of the host, which is
+what a published port is reachable on; a mapping with a `host_ip` names that
+address instead. `self` is expanded into one rule per host address when the
+anchor is loaded, so an address the host gains later is only covered once the
+network is set up again. `any` would also take connections that only cross the
+host, and with them the traffic a container sends to another address on a port
+that happens to be published, which is why the portmap plugin of the CNI
+plugins restricts it the same way.
 
-The `nat` rule is what makes the published port work for the other containers of
-the bridge: they reach it through the bridge, and the container would answer
-them directly, from an address they do not expect. pf has to see the answer, so
-the redirected traffic is translated again on its way out of the bridge, which
-is what the documented pf reflection setup does. Its source is
+The first `nat` rule is what makes the published port work for the other
+containers of the bridge: they reach it through the bridge, and the container
+would answer them directly, from an address they do not expect. pf has to see
+the answer, so the redirected traffic is translated again on its way out of the
+bridge, which is what the documented pf reflection setup does. Its source is
 `(podman0:network)`, the network attached to the bridge, rather than the prefix
 of the container address: the containers that may reach the port are the ones
 of the bridge, and the rule follows the bridge when its addresses change.
+
+The second `nat` rule is for the host itself, when it connects to a published
+port on its loopback: the jail would answer an address that is its own there, so
+the source is translated to the bridge as well. pf only sees a connection from
+the host to itself with `net.pf.filter_local` set, which FreeBSD 13.3 and later
+know and which has to be set, in the network stack the container lives in,
+before pf is enabled (`sysctl net.pf.filter_local=1`, then restart pf, with
+`pf_load="YES"` in `loader.conf` so the module is there early), and without a
+`set skip on lo0`, which skips all pf processing on the loopback.
 
 `pf.conf` has to evaluate the anchor for both kinds of translation:
 
@@ -414,7 +430,7 @@ What is not published:
 - a mapping whose `host_ip` is IPv6, skipped the way netavark skips the other
   address family, since IPv6 is not implemented
 - `127.0.0.1` inside the jail is the jail's own loopback, so the published port
-  is not there, and `set skip on lo0` keeps pf away from it as well
+  is not there; on the host it is, once `net.pf.filter_local` is set
 - two containers that publish the same host port are not diagnosed. podman is
   what allocates the host ports and refuses the second container, and when two
   rules for one port do exist, pf translates into one of them

@@ -15,9 +15,10 @@ const (
 	// to, which pf.conf has to evaluate for both directions with
 	// `rdr-anchor "netavark-rdr/*"` and `nat-anchor "netavark-rdr/*"`.
 	portForwardAnchor = "netavark-rdr"
-	// publishedAddress is the host address a mapping without one is published
-	// on, which pf spells as every address.
-	publishedAddress = "any"
+	// publishedAddress is the destination a mapping without a host address is
+	// published on: the addresses of the host, which pf expands when the anchor
+	// is loaded. `any` would also take connections that merely cross the host.
+	publishedAddress = "self"
 )
 
 // portAnchor reports the pf anchor the published ports of one network of one
@@ -30,10 +31,11 @@ func portAnchor(network, container string) string {
 
 // portRules reports the rules that publish the port mappings of one container
 // address on its bridge: an rdr rule per port and protocol, which sends the
-// connection into the jail, and a nat rule per port and protocol, which is what
-// makes the published port work for the other containers of the bridge.
+// connection into the jail, and two nat rules per port and protocol, which are
+// what makes the published port work for the connections that pf cannot answer
+// on its own.
 //
-// Without the nat rule a container that connects to the published port of
+// Without the first nat rule a container that connects to the published port of
 // another container of the same bridge would get the answer from the container
 // itself, whose address it does not expect. pf has to see the answer, and it
 // only does when the source is the bridge, so the redirected traffic is
@@ -42,6 +44,11 @@ func portAnchor(network, container string) string {
 // containers of the bridge are the ones of its network, which the rule takes
 // from the interface rather than from the prefix of the address, so that it
 // follows the bridge when its addresses change.
+//
+// The second nat rule is for the host itself, when it connects to a published
+// port on its own loopback: the jail would answer an address that is its own
+// there, so the source is translated to the bridge as well. pf only sees those
+// connections with net.pf.filter_local set.
 //
 // The redirection does not pass, so the filter rules of the host still see the
 // translated connection and decide whether it gets through.
@@ -79,9 +86,11 @@ func portRules(mappings []portMapping, address netAddress, bridge string) ([]str
 				if address.Gateway == "" {
 					continue
 				}
-				rules = append(rules, fmt.Sprintf(
-					"nat on %s inet proto %s from (%s:network) to %s port %d -> (%s)",
-					bridge, protocol, bridge, containerIP, port.container, bridge))
+				for _, source := range []string{bridge + ":network", loopback} {
+					rules = append(rules, fmt.Sprintf(
+						"nat on %s inet proto %s from (%s) to %s port %d -> (%s)",
+						bridge, protocol, source, containerIP, port.container, bridge))
+				}
 			}
 		}
 	}

@@ -28,8 +28,9 @@ func TestSetupPublishesPorts(t *testing.T) {
 
 	anchor := portAnchor("podman", "c0ffee")
 	want := []string{
-		"rdr inet proto tcp from any to any port 8080 -> 10.88.0.2 port 80",
+		"rdr inet proto tcp from any to self port 8080 -> 10.88.0.2 port 80",
 		"nat on podman0 inet proto tcp from (podman0:network) to 10.88.0.2 port 80 -> (podman0)",
+		"nat on podman0 inet proto tcp from (lo0) to 10.88.0.2 port 80 -> (podman0)",
 	}
 	if rules := sim.Anchor(anchor); !slices.Equal(rules, want) {
 		t.Errorf("anchor rules %v, want %v", rules, want)
@@ -84,9 +85,11 @@ func TestSetupPublishesTheRangeAndEveryProtocol(t *testing.T) {
 	for _, ports := range [][2]int{{8080, 80}, {8081, 81}} {
 		for _, protocol := range []string{"tcp", "udp"} {
 			want = append(want,
-				fmt.Sprintf("rdr inet proto %s from any to any port %d -> 10.88.0.2 port %d",
+				fmt.Sprintf("rdr inet proto %s from any to self port %d -> 10.88.0.2 port %d",
 					protocol, ports[0], ports[1]),
 				fmt.Sprintf("nat on podman0 inet proto %s from (podman0:network) to 10.88.0.2 port %d -> (podman0)",
+					protocol, ports[1]),
+				fmt.Sprintf("nat on podman0 inet proto %s from (lo0) to 10.88.0.2 port %d -> (podman0)",
 					protocol, ports[1]))
 		}
 	}
@@ -110,6 +113,7 @@ func TestSetupPublishesOnTheNamedHostAddress(t *testing.T) {
 	want := []string{
 		"rdr inet proto tcp from any to 192.0.2.5 port 8080 -> 10.88.0.2 port 80",
 		"nat on podman0 inet proto tcp from (podman0:network) to 10.88.0.2 port 80 -> (podman0)",
+		"nat on podman0 inet proto tcp from (lo0) to 10.88.0.2 port 80 -> (podman0)",
 	}
 	if rules := sim.Anchor(portAnchor("podman", "c0ffee")); !slices.Equal(rules, want) {
 		t.Errorf("anchor rules %v, want %v", rules, want)
@@ -236,8 +240,9 @@ func TestSetupReplacesStalePortRules(t *testing.T) {
 		t.Fatalf("second setup: %v", err)
 	}
 	want := []string{
-		"rdr inet proto tcp from any to any port 9090 -> 10.88.0.7 port 90",
+		"rdr inet proto tcp from any to self port 9090 -> 10.88.0.7 port 90",
 		"nat on podman0 inet proto tcp from (podman0:network) to 10.88.0.7 port 90 -> (podman0)",
+		"nat on podman0 inet proto tcp from (lo0) to 10.88.0.7 port 90 -> (podman0)",
 	}
 	if rules := sim.Anchor(portAnchor("podman", "c0ffee")); !slices.Equal(rules, want) {
 		t.Errorf("anchor rules %v, want %v", rules, want)
