@@ -1,0 +1,175 @@
+package netavark
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"slices"
+	"strings"
+)
+
+const (
+	// portForwardAnchor is the anchor point the published ports are attached
+	// to, which pf.conf has to evaluate for both directions with
+	// `rdr-anchor "netavark-rdr/*"` and `nat-anchor "netavark-rdr/*"`.
+	portForwardAnchor = "netavark-rdr"
+	// publishedAddress is the host address a mapping without one is published
+	// on, which pf spells as every address.
+	publishedAddress = "any"
+)
+
+// portAnchor reports the pf anchor the published ports of one network of one
+// container live in. The name is a hash of the two, because pf keeps an anchor
+// name in 64 bytes and the id of a container alone takes 64 of them.
+func portAnchor(network, container string) string {
+	sum := sha256.Sum256([]byte(network + "/" + container))
+	return portForwardAnchor + "/" + hex.EncodeToString(sum[:16])
+}
+
+// portRules reports the rules that publish the port mappings of one container
+// address on its bridge: an rdr rule per port and protocol, which sends the
+// connection into the jail, and a nat rule per port and protocol, which is what
+// makes the published port work for the other containers of the bridge.
+//
+// Without the nat rule a container that connects to the published port of
+// another container of the same bridge would get the answer from the container
+// itself, whose address it does not expect. pf has to see the answer, and it
+// only does when the source is the bridge, so the redirected traffic is
+// translated again on its way out: pf applies that rule to the packet after the
+// redirection, which is what the documented pf reflection setup does.
+func portRules(mappings []portMapping, address netAddress, bridge string) ([]string, error) {
+	containerIP := bareAddress(address.IPNet)
+	_, network, err := net.ParseCIDR(address.IPNet)
+	if err != nil {
+		return nil, fmt.Errorf("address %q: %w", address.IPNet, err)
+	}
+	rules := []string{}
+	for _, mapping := range mappings {
+		protocols, err := protocolsOf(mapping)
+		if err != nil {
+			return nil, err
+		}
+		ports, err := portsOf(mapping)
+		if err != nil {
+			return nil, err
+		}
+		host := publishedAddress
+		if named := strings.TrimSpace(mapping.HostIP); named != "" && named != "0.0.0.0" {
+			parsed := net.ParseIP(named)
+			if parsed == nil {
+				return nil, fmt.Errorf("the host address %q of the port mapping %d is not an address",
+					mapping.HostIP, mapping.HostPort)
+			}
+			if parsed.To4() == nil {
+				// netavark skips a mapping whose host address is of the other
+				// address family, and IPv6 is not implemented here.
+				continue
+			}
+			host = parsed.To4().String()
+		}
+		for _, port := range ports {
+			for _, protocol := range protocols {
+				rules = append(rules, fmt.Sprintf(
+					"rdr inet proto %s from any to %s port %d -> %s port %d",
+					protocol, host, port.host, containerIP, port.container))
+				if address.Gateway == "" {
+					continue
+				}
+				rules = append(rules, fmt.Sprintf(
+					"nat on %s inet proto %s from %s to %s port %d -> (%s)",
+					bridge, protocol, network.String(), containerIP, port.container, bridge))
+			}
+		}
+	}
+	return rules, nil
+}
+
+// publishedPort is one port of a mapping, the one on the host and the one in
+// the jail.
+type publishedPort struct {
+	host      int
+	container int
+}
+
+// portsOf expands the range of a mapping into the ports it publishes, one pair
+// per port as netavark does, so that pf port ranges do not have to be used.
+func portsOf(mapping portMapping) ([]publishedPort, error) {
+	length := mapping.Range
+	if length < 1 {
+		length = 1
+	}
+	for _, port := range []int{mapping.HostPort, mapping.ContainerPort} {
+		if port < 1 {
+			return nil, fmt.Errorf("the port mapping %d, %d publishes a port that is not one",
+				mapping.HostPort, mapping.ContainerPort)
+		}
+		if port+length-1 > 65535 {
+			return nil, fmt.Errorf("the port mapping %d, %d with a range of %d runs past port 65535",
+				mapping.HostPort, mapping.ContainerPort, mapping.Range)
+		}
+	}
+	ports := make([]publishedPort, 0, length)
+	for i := range length {
+		ports = append(ports, publishedPort{
+			host:      mapping.HostPort + i,
+			container: mapping.ContainerPort + i,
+		})
+	}
+	return ports, nil
+}
+
+// protocolsOf reports the protocols of a mapping, "tcp" when it names none. sctp
+// is refused: pf does not translate sctp ports, which would break multihoming.
+func protocolsOf(mapping portMapping) ([]string, error) {
+	named := strings.TrimSpace(mapping.Protocol)
+	if named == "" {
+		return []string{"tcp"}, nil
+	}
+	protocols := []string{}
+	for _, part := range strings.Split(named, ",") {
+		switch protocol := strings.ToLower(strings.TrimSpace(part)); protocol {
+		case "tcp", "udp":
+			if !slices.Contains(protocols, protocol) {
+				protocols = append(protocols, protocol)
+			}
+		case "sctp":
+			return nil, fmt.Errorf("the port mapping %d is sctp, which pf does not translate",
+				mapping.HostPort)
+		case "":
+			return nil, fmt.Errorf("the port mapping %d names an empty protocol", mapping.HostPort)
+		default:
+			return nil, fmt.Errorf("the port mapping %d names the protocol %q, this command publishes tcp and udp",
+				mapping.HostPort, protocol)
+		}
+	}
+	return protocols, nil
+}
+
+// publishPorts loads the rules the caller put together, a comment naming the
+// network and the container first, into the anchor of one network of one
+// container, replacing what an earlier setup left there.
+func (p *plugin) publishPorts(ctx context.Context, anchor, comment string, rules []string) error {
+	input := strings.Join(append([]string{"# " + comment}, rules...), "\n") + "\n"
+	if _, err := p.runInput(ctx, input, "pfctl", "-a", anchor, "-f", "-"); err != nil {
+		return fmt.Errorf("publish the ports in the pf anchor %q: %w", anchor, err)
+	}
+	return nil
+}
+
+// clearPortAnchor takes the published ports out of pf. An anchor that is not
+// there is not an error: a `pf.conf` reload flushes the anchors, and a teardown
+// after it has nothing left to do.
+func (p *plugin) clearPortAnchor(ctx context.Context, anchor string) error {
+	if _, err := p.run(ctx, "pfctl", "-a", anchor, "-F", "all"); err != nil && !noSuchAnchor(err) {
+		return fmt.Errorf("clear the pf anchor %q: %w", anchor, err)
+	}
+	return nil
+}
+
+// noSuchAnchor recognises the error pfctl reports for an anchor that is not
+// attached.
+func noSuchAnchor(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "no such anchor")
+}

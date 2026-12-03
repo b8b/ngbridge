@@ -29,9 +29,10 @@ that layer later without touching the filter compiler or the command line.
   `isRestrictMulticast` are not implemented), sets the addresses and routes
   podman allocated, and enters them in the `cni-nat` pf table that a masquerading
   rule matches, unless the network is internal or names another table with the
-  `nat_table` option (an empty value turns masquerading off), and `teardown`
-  removes the port again. Port mappings, DNS and IPv6 are not implemented, and
-  there is no IPAM because podman allocates the addresses itself
+  `nat_table` option (an empty value turns masquerading off), publishes the
+  `port_mappings` of the request with pf redirection, and `teardown` removes the
+  port again. DNS and IPv6 are not implemented, and there is no IPAM because
+  podman allocates the addresses itself
 
 ## Build
 
@@ -294,6 +295,65 @@ unknown `--opt` values survive as network options.
   `CHECK` read; `GC` removes what a `GC` invocation does not name as still valid
 - `NGBRIDGE_CNI_STATE_DIR`, `NGBRIDGE_NGCTL`, `NGBRIDGE_IFCONFIG` and `CNI_PATH`
   move the state, the two binaries and the IPAM plugin, which the tests use
+
+## netavark
+
+`cmd/ngbridge-netavark` is the netavark podman runs for its network backend of
+that name. It implements the `bridge` driver on netgraph bridges: `create`
+answers the network podman creates, `setup` connects a jail to one network of
+the request, `teardown` removes it again, and `update` is accepted because
+only DNS would change through it. What it does not know keeps the request from
+succeeding: a driver other than `bridge` and an address that is not in a subnet
+of the network are refused.
+
+### Ports
+
+`port_mappings` are published with pf, in one anchor per network and container.
+The anchor is `netavark-rdr/` plus a hash of the network and the container id,
+because pf keeps an anchor name in 64 bytes and the id of a container alone
+takes 64. For every port of every mapping, for every protocol of it, the anchor
+holds a redirection and the translation that goes with it:
+
+```
+rdr inet proto tcp from any to any port 8080 -> 10.88.0.2 port 80
+nat on podman0 inet proto tcp from 10.88.0.0/16 to 10.88.0.2 port 80 -> (podman0)
+```
+
+The `rdr` rule sends the connection into the jail. `to any` is what a mapping
+without a `host_ip` (or with `0.0.0.0`) publishes on, a mapping with one names
+that address instead. The `nat` rule is what makes the published port work for
+the other containers of the bridge: they reach it through the bridge, and the
+container would answer them directly, from an address they do not expect. pf
+has to see the answer, so the redirected traffic is translated again on its way
+out of the bridge, which is what the documented pf reflection setup does.
+
+`pf.conf` has to evaluate the anchor for both kinds of translation:
+
+```
+rdr-anchor "netavark-rdr/*"
+nat-anchor "netavark-rdr/*"
+```
+
+The rules are loaded with `pfctl -a <anchor> -f -` and taken out again with
+`pfctl -a <anchor> -F all`. The anchor is part of the state file, so a teardown
+takes it out even after a `pf.conf` reload flushed it, which pfctl reports as a
+missing anchor.
+
+What is not published:
+
+- nothing of an internal network, which is what netavark does as well: nothing
+  outside its containers can reach them
+- `sctp`, refused with an error, because pf does not translate sctp ports
+- a mapping whose `host_ip` is IPv6, skipped the way netavark skips the other
+  address family, since IPv6 is not implemented
+- `127.0.0.1` inside the jail is the jail's own loopback, so the published port
+  is not there, and `set skip on lo0` keeps pf away from it as well
+- two containers that publish the same host port are not diagnosed. podman is
+  what allocates the host ports and refuses the second container, and when two
+  rules for one port do exist, pf translates into one of them
+- a redirect does not pass the traffic: the filter rules of the host still see
+  the translated connection and decide. A `pf.conf` without `block` rules needs
+  nothing, one that blocks needs a `pass` rule for the published port
 
 ## Layout
 

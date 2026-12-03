@@ -21,6 +21,9 @@ type State struct {
 	MAC       string       `json:"mac"`
 	Addresses []netAddress `json:"addresses,omitempty"`
 	NatTable  string       `json:"nat_table,omitempty"`
+	// PortAnchor is the pf anchor the published ports of the container are in,
+	// empty when none were published.
+	PortAnchor string `json:"port_anchor,omitempty"`
 }
 
 // stateDir is the directory the state files live in, which is below the netavark

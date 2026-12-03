@@ -42,6 +42,8 @@ type Netgraph struct {
 	routes map[string][]string
 	// tables are the pf tables, by table name.
 	tables map[string][]string
+	// anchors are the rules of the pf anchors, by anchor name.
+	anchors map[string][]string
 	// socketHooks are the hooks of the socket node of the ngctl invocation that
 	// is running, through which a node created in that same invocation can be
 	// addressed. They belong to the process, so they are dropped when it ends.
@@ -50,7 +52,11 @@ type Netgraph struct {
 
 // New returns an empty netgraph.
 func New() *Netgraph {
-	return &Netgraph{routes: map[string][]string{}, tables: map[string][]string{}}
+	return &Netgraph{
+		routes:  map[string][]string{},
+		tables:  map[string][]string{},
+		anchors: map[string][]string{},
+	}
 }
 
 // HideInterface removes an interface from what "ifconfig -l" reports, as if it
@@ -157,7 +163,7 @@ func (f *Netgraph) dispatch(ctx context.Context, stdin, name string, args ...str
 		return nil, f.route(args)
 	}
 	if name == "pfctl" {
-		return nil, f.pfctl(args)
+		return nil, f.pfctl(stdin, args)
 	}
 	switch args[0] {
 	case "list":
@@ -222,6 +228,26 @@ func (f *Netgraph) Routes(jail string) []string {
 // Table reports the addresses of a pf table.
 func (f *Netgraph) Table(name string) []string {
 	return append([]string(nil), f.tables[name]...)
+}
+
+// Anchor reports the rules of a pf anchor, empty when there is no such anchor.
+func (f *Netgraph) Anchor(name string) []string {
+	return append([]string(nil), f.anchors[name]...)
+}
+
+// AttachAnchor reports the names of the anchors attached below the anchor
+// named name, which is what a wildcard anchor rule evaluates.
+func (f *Netgraph) AttachedAnchors(name string) []string {
+	attached := []string{}
+	for anchor := range f.anchors {
+		rest, ok := strings.CutPrefix(anchor, name+"/")
+		if !ok || strings.Contains(rest, "/") {
+			continue
+		}
+		attached = append(attached, anchor)
+	}
+	slices.Sort(attached)
+	return attached
 }
 
 // route simulates "route -j jail add ...".
@@ -311,13 +337,24 @@ func routeKey(args []string) string {
 	return key
 }
 
-// pfctl simulates "-t table -T add|delete address".
-func (f *Netgraph) pfctl(args []string) error {
+// pfctl simulates the pfctl invocations the commands issue: "-t table -T
+// add|delete address" for the addresses of a masquerading rule, and the
+// anchors, "-a anchor -f -" to load a ruleset and "-a anchor -F all" to flush
+// one. Like pfctl it refuses to flush an anchor that is not there.
+func (f *Netgraph) pfctl(stdin string, args []string) error {
+	anchor := ""
 	table := ""
 	command := ""
+	load := false
+	flush := false
 	addresses := []string{}
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
+		case "-a":
+			if i+1 < len(args) {
+				anchor = args[i+1]
+				i++
+			}
 		case "-t":
 			if i+1 < len(args) {
 				table = args[i+1]
@@ -328,9 +365,35 @@ func (f *Netgraph) pfctl(args []string) error {
 				command = args[i+1]
 				i++
 			}
+		case "-f":
+			if i+1 >= len(args) || args[i+1] != "-" {
+				return fmt.Errorf("pfctl: unsupported arguments %v", args)
+			}
+			load = true
+			i++
+		case "-F":
+			if i+1 < len(args) {
+				command = args[i+1]
+				flush = true
+				i++
+			}
 		default:
 			addresses = append(addresses, args[i])
 		}
+	}
+	if anchor != "" {
+		switch {
+		case load:
+			f.anchors[anchor] = rulesOf(stdin)
+			return nil
+		case flush && command == "all":
+			if _, exists := f.anchors[anchor]; !exists {
+				return fmt.Errorf("pfctl: No such anchor %s", anchor)
+			}
+			delete(f.anchors, anchor)
+			return nil
+		}
+		return fmt.Errorf("pfctl: unsupported anchor arguments %v", args)
 	}
 	if table == "" || command == "" {
 		return fmt.Errorf("pfctl: unsupported arguments %v", args)
@@ -354,6 +417,20 @@ func (f *Netgraph) pfctl(args []string) error {
 		}
 	}
 	return nil
+}
+
+// rulesOf reads the rules of a ruleset the way pfctl does: comments and empty
+// lines are not rules.
+func rulesOf(ruleset string) []string {
+	rules := []string{}
+	for _, line := range strings.Split(ruleset, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		rules = append(rules, line)
+	}
+	return rules
 }
 
 func (f *Netgraph) ifconfig(args []string) ([]byte, error) {

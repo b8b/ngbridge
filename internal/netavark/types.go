@@ -5,7 +5,8 @@
 // Only the bridge driver is implemented. Podman allocates the addresses of a
 // container itself and hands them over as static addresses, so there is no IPAM
 // here, and DNS is left to the host, because aardvark-dns is Linux only. Port
-// mappings (pf redirection) are not implemented either.
+// mappings are published with pf redirection, in one anchor per network and
+// container, which `pf.conf` has to evaluate for both directions.
 package netavark
 
 import (
@@ -21,6 +22,24 @@ type request struct {
 	ContainerID string             `json:"container_id"`
 	Networks    networks           `json:"networks"`
 	NetworkInfo map[string]network `json:"network_info"`
+	// PortMappings are the ports podman publishes on the host for this
+	// container, which the setup redirects into the jail.
+	PortMappings []portMapping `json:"port_mappings,omitempty"`
+}
+
+// portMapping is one published port of a container.
+type portMapping struct {
+	// HostIP is the address on the host the port is published on, empty and
+	// 0.0.0.0 for all of them.
+	HostIP string `json:"host_ip,omitempty"`
+	// HostPort is the port on the host, ContainerPort the one inside the jail.
+	HostPort      int `json:"host_port"`
+	ContainerPort int `json:"container_port"`
+	// Protocol is "tcp", "udp" or a comma separated list of them, empty for
+	// tcp.
+	Protocol string `json:"protocol,omitempty"`
+	// Range is the number of ports published above the two, one when unset.
+	Range int `json:"range,omitempty"`
 }
 
 // networks is what the request says about the networks of one container, by

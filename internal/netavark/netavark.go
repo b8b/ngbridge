@@ -153,6 +153,17 @@ func (p *plugin) setupNetwork(ctx context.Context, req *request, name string, op
 	if mac == "" {
 		mac = derivedMAC(name, req.ContainerID)
 	}
+	// The ports are published on the first address, like netavark publishes them
+	// on the one address a network gives a container. They are built before
+	// anything is touched, so that a mapping this command refuses does not leave
+	// a port and an address in the masquerading table behind.
+	rules := []string{}
+	if !network.Internal && len(req.PortMappings) > 0 {
+		rules, err = portRules(req.PortMappings, addresses[0], bridgeName)
+		if err != nil {
+			return statusBlock{}, State{}, fmt.Errorf("network %q: %w", name, err)
+		}
+	}
 	// A port left behind by an earlier invocation is removed first, which is
 	// what a container that was started twice without a teardown in between
 	// leaves.
@@ -193,6 +204,14 @@ func (p *plugin) setupNetwork(ctx context.Context, req *request, name string, op
 	if err := p.configurePort(ctx, namespace, state, network.Routes, mtu); err != nil {
 		_ = p.manager.DestroyPort(ctx, bridgeName, state.Port)
 		return statusBlock{}, State{}, err
+	}
+	if len(rules) > 0 {
+		state.PortAnchor = portAnchor(name, req.ContainerID)
+		comment := fmt.Sprintf("network %s, container %s", name, req.ContainerID)
+		if err := p.publishPorts(ctx, state.PortAnchor, comment, rules); err != nil {
+			_ = p.teardownState(ctx, state)
+			return statusBlock{}, State{}, err
+		}
 	}
 	if err := saveState(p.configDir, state); err != nil {
 		_ = p.teardownState(ctx, state)
@@ -345,9 +364,15 @@ func guardAddresses(addresses []netAddress) []guard.Address {
 }
 
 // teardownState removes the port of one network of one container, takes its
-// addresses out of the masquerading table and forgets the state.
+// published ports out of pf and its addresses out of the masquerading table,
+// and forgets the state.
 func (p *plugin) teardownState(ctx context.Context, state State) error {
 	errs := []error{}
+	if state.PortAnchor != "" {
+		if err := p.clearPortAnchor(ctx, state.PortAnchor); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	for _, address := range state.Addresses {
 		if _, err := p.run(ctx, "route", "delete", "-host", bareAddress(address.IPNet)); err != nil && !alreadyThere(err) {
 			errs = append(errs, fmt.Errorf("remove the route to %s: %w", bareAddress(address.IPNet), err))
@@ -538,10 +563,21 @@ func alreadyThere(err error) bool {
 // run executes a command through the same runner the netgraph commands go
 // through.
 func (p *plugin) run(ctx context.Context, name string, args ...string) (string, error) {
-	runner := p.manager.Ng.Runner
-	if runner == nil {
-		runner = ngctl.ExecRunner{}
-	}
-	out, err := runner.Run(ctx, name, args...)
+	out, err := p.runner().Run(ctx, name, args...)
 	return string(out), err
+}
+
+// runInput executes a command through the same runner with text on its
+// standard input, which is how pfctl reads a ruleset.
+func (p *plugin) runInput(ctx context.Context, stdin, name string, args ...string) (string, error) {
+	out, err := p.runner().RunInput(ctx, stdin, name, args...)
+	return string(out), err
+}
+
+// runner reports what executes the commands.
+func (p *plugin) runner() ngctl.Runner {
+	if p.manager.Ng.Runner == nil {
+		return ngctl.ExecRunner{}
+	}
+	return p.manager.Ng.Runner
 }
