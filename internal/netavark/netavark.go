@@ -43,6 +43,12 @@ type plugin struct {
 	manager *bridge.Manager
 	// configDir is the netavark run directory.
 	configDir string
+	// aardvark is the path of the aardvark-dns binary podman named, which is
+	// defaultAardvarkBinary when it named none and empty when it has no binary to
+	// serve names with.
+	aardvark string
+	// dnsPort is the port aardvark-dns binds, defaultDNSPort when it is zero.
+	dnsPort int
 }
 
 // newPlugin returns a plugin that drives manager and keeps its state in
@@ -55,7 +61,7 @@ func newPlugin(manager *bridge.Manager, configDir string) *plugin {
 	if configDir == "" {
 		configDir = defaultConfigDir
 	}
-	return &plugin{manager: manager, configDir: configDir}
+	return &plugin{manager: manager, configDir: configDir, aardvark: defaultAardvarkBinary}
 }
 
 // setup connects the container to every network of the request and reports the
@@ -83,6 +89,12 @@ func (p *plugin) setup(ctx context.Context, req *request, namespace string) (map
 		done = append(done, state)
 		status[name] = block
 	}
+	if err := p.publishDNS(ctx, dnsEntriesOf(req, done)); err != nil {
+		for _, previous := range done {
+			_ = p.teardownState(ctx, previous)
+		}
+		return nil, err
+	}
 	return status, nil
 }
 
@@ -92,6 +104,11 @@ func (p *plugin) setup(ctx context.Context, req *request, namespace string) (map
 func (p *plugin) teardown(ctx context.Context, req *request, namespace string) error {
 	names := slices.Sorted(maps.Keys(req.Networks))
 	errs := []error{}
+	// The names are taken out before the interfaces are, which is what
+	// aardvark-dns serves them from.
+	if err := p.withdrawDNS(ctx, dnsRemovalsOf(req)); err != nil {
+		errs = append(errs, err)
+	}
 	for _, name := range names {
 		state, exists, err := loadState(p.configDir, name, req.ContainerID)
 		if err != nil {
@@ -218,6 +235,18 @@ func (p *plugin) setupNetwork(ctx context.Context, req *request, name string, op
 		return statusBlock{}, State{}, fmt.Errorf("save the state of %s: %w", ifName, err)
 	}
 	block := statusBlock{Interfaces: map[string]netInterface{ifName: {Subnets: addresses, MacAddress: mac}}}
+	// A network that serves names resolves through aardvark-dns, which listens
+	// on its gateways. Without the binary there is no resolver to name, and a
+	// container that was given one would not resolve anything, so podman keeps
+	// the resolvers of the host.
+	if network.DNSEnabled && p.aardvarkAvailable() {
+		if gateways := gatewayAddresses(network.Subnets); len(gateways) > 0 {
+			block.DNSServerIPs = gateways
+			block.DNSSearchDomains = []string{dnsSearchDomain}
+		}
+	} else if !network.DNSEnabled && len(req.DNSServers) > 0 {
+		block.DNSServerIPs = req.DNSServers
+	}
 	return block, state, nil
 }
 

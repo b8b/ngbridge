@@ -30,9 +30,10 @@ that layer later without touching the filter compiler or the command line.
   podman allocated, and enters them in the `cni-nat` pf table that a masquerading
   rule matches, unless the network is internal or names another table with the
   `nat_table` option (an empty value turns masquerading off), publishes the
-  `port_mappings` of the request with pf redirection, and `teardown` removes the
-  port again. DNS and IPv6 are not implemented, and there is no IPAM because
-  podman allocates the addresses itself
+  `port_mappings` of the request with pf redirection, feeds aardvark-dns the
+  names of the container, and `teardown` removes the port again. IPv6 is not
+  implemented, and there is no IPAM because podman allocates the addresses
+  itself
 
 ## Build
 
@@ -301,10 +302,69 @@ unknown `--opt` values survive as network options.
 `cmd/ngbridge-netavark` is the netavark podman runs for its network backend of
 that name. It implements the `bridge` driver on netgraph bridges: `create`
 answers the network podman creates, `setup` connects a jail to one network of
-the request, `teardown` removes it again, and `update` is accepted because
-only DNS would change through it. What it does not know keeps the request from
-succeeding: a driver other than `bridge` and an address that is not in a subnet
-of the network are refused.
+the request, `teardown` removes it again, and `update` changes the resolvers of
+a network. What it does not know keeps the request from succeeding: a driver
+other than `bridge` and an address that is not in a subnet of the network are
+refused.
+
+### Names
+
+A network with `dns_enabled` resolves the names of its containers through
+aardvark-dns, which this command starts and feeds. The status block names the
+gateways of the network as the resolvers of the container and `dns.podman` as
+its search domain, which is what podman writes into the resolver configuration
+of the jail.
+
+The server reads one config file per network from the `aardvark-dns` directory
+of the run directory, so a setup writes the entry of the container into it:
+
+```
+10.88.0.1
+c0ffee 10.88.0.2  web,www
+```
+
+The first line holds the addresses aardvark-dns binds, which are the gateways of
+the network, followed by the resolvers the network forwards to when it names
+any of its own. A container line holds its id, its addresses, the names it
+answers to (the name of the container and the aliases the network gives it)
+and, when the request names resolvers for the container, them as well. The file
+of an internal network ends in `%int`, which the server serves but does not
+forward to a resolver for.
+
+The writes are serialised by `aardvark.lock`, and a file is written next to its
+directory and renamed, so the server reads either the old one or the new one. A
+running server is told to read its configuration again with SIGHUP, and started
+when it does not run:
+
+```
+aardvark-dns --config /var/run/containers/networks/aardvark-dns -p 53 run
+```
+
+The port is what podman passes as `NETAVARK_DNS_PORT`, 53 when it passes none.
+The pid is the one the server wrote into `aardvark.pid`, and the pid file of a
+server that is gone is replaced by a new one. A teardown takes the entries out
+before it removes the interfaces, and removes a config file no container is
+left in. `update` replaces the resolvers of a network, which is what
+`podman network update --dns` changes.
+
+The binary is the one podman passes with `--aardvark-binary`, which it looks for
+in its helper directories (`/usr/local/bin` on FreeBSD, where the port installs
+it), or `/usr/local/bin/aardvark-dns` when the flag is absent. When podman
+passes an empty path or the binary is not there, nothing is written and the
+status block names no resolver, so a container keeps the resolver configuration
+of the host instead of being pointed at a server that does not answer. netavark
+names the gateways regardless, which leaves a container that cannot resolve
+anything.
+
+What is not served:
+
+- the IPv6 column of an entry stays empty, IPv6 is not implemented
+- a container name or alias with a space, a comma or a line break is left out,
+  because aardvark-dns cannot carry it in its config file
+- a network without a gateway names no resolver and serves no names, since the
+  server would have no address to bind
+- an `update` of a network that has no config file does nothing, which is what
+  a network without a running container has
 
 ### Ports
 
@@ -364,9 +424,12 @@ What is not published:
   process through `-f -`) and output parsing
 - `internal/bridge`: bridges and ports on top of `ngctl`
 - `internal/cni`: the CNI plugin, its state files and its environment handling
+- `internal/netavark`: the netavark command, its state files, the pf rules of
+the published ports and the aardvark-dns config files
 - `internal/ngsim`: simulated netgraph used by the tests and by `--dry-run`
 - `main.go`: command line, output formats
 - `cmd/ngbridge-cni`: the CNI plugin binary, see `etc/bridge0.conflist`
+- `cmd/ngbridge-netavark`: the netavark binary
 
 ## Tests
 

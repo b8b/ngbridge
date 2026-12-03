@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -129,6 +131,46 @@ func TestRunTeardown(t *testing.T) {
 	}
 	if _, exists, err := loadState(dir, "podman", "c0ffee"); err != nil || exists {
 		t.Errorf("the state was not removed: %v", err)
+	}
+}
+
+func TestRunSetupServesNames(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(t.TempDir(), "aardvark-dns")
+	if err := os.WriteFile(binary, nil, 0o755); err != nil {
+		t.Fatalf("write the aardvark-dns binary: %v", err)
+	}
+	request := testRequest()
+	request.ContainerName = "web"
+	options := request.Networks["podman"]
+	options.Aliases = []string{"www"}
+	request.Networks["podman"] = options
+	network := request.NetworkInfo["podman"]
+	network.DNSEnabled = true
+	request.NetworkInfo["podman"] = network
+
+	args := []string{"--config", dir, "--rootless=false", "--aardvark-binary=" + binary, "setup", "jail1"}
+	stdout, stderr, err := runCLI(t, args, requestJSON(t, request))
+	if err != nil {
+		t.Fatalf("setup: %v (stderr %q)", err, stderr)
+	}
+	status := map[string]statusBlock{}
+	if err := json.Unmarshal([]byte(stdout), &status); err != nil {
+		t.Fatalf("decode the status %q: %v", stdout, err)
+	}
+	block := status["podman"]
+	if len(block.DNSServerIPs) != 1 || block.DNSServerIPs[0] != "10.88.0.1" {
+		t.Errorf("dns servers %v, want the gateway", block.DNSServerIPs)
+	}
+	if len(block.DNSSearchDomains) != 1 || block.DNSSearchDomains[0] != "dns.podman" {
+		t.Errorf("search domains %v", block.DNSSearchDomains)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "aardvark-dns", "podman"))
+	if err != nil {
+		t.Fatalf("read the config file: %v", err)
+	}
+	if want := "10.88.0.1\nc0ffee 10.88.0.2  web,www\n"; string(data) != want {
+		t.Errorf("config file %q, want %q", data, want)
 	}
 }
 

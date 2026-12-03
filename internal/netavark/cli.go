@@ -44,7 +44,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	flags.SetOutput(stderr)
 	configDir := flags.String("config", "", "directory the runtime state is kept in")
 	flags.Bool("rootless", false, "accepted, rootless networking is not implemented")
-	flags.String("aardvark-binary", "", "accepted, DNS is not implemented")
+	aardvark := flags.String("aardvark-binary", defaultAardvarkBinary,
+		"path of the aardvark-dns binary, empty to serve no names")
 	directories := stringList{}
 	flags.Var(&directories, "plugin-directory", "accepted, network plugins are not implemented")
 	wantedVersion := flags.Bool("version", false, "print the version")
@@ -60,6 +61,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return errors.New("no command given")
 	}
 	p := newPlugin(manager, *configDir)
+	p.aardvark = *aardvark
 	switch commands[0] {
 	case "create":
 		request := &createRequest{}
@@ -96,15 +98,28 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		return p.teardown(ctx, request, namespace)
 	case "update":
-		if len(commands) < 2 {
-			return errors.New("update needs the name of a network")
-		}
-		return nil
+		return p.update(ctx, commands[1:], stderr)
 	case "version":
 		fmt.Fprintln(stdout, version)
 		return nil
 	}
 	return fmt.Errorf("unknown command %q", commands[0])
+}
+
+// update changes what "podman network update" changes: the resolvers
+// aardvark-dns forwards to for one network.
+func (p *plugin) update(ctx context.Context, args []string, stderr io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("update needs the name of a network")
+	}
+	flags := flag.NewFlagSet("update", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	servers := stringList{}
+	flags.Var(&servers, "network-dns-servers", "resolvers the network forwards to")
+	if err := flags.Parse(args[1:]); err != nil {
+		return err
+	}
+	return p.updateDNS(ctx, args[0], serversOf(servers))
 }
 
 // namespaceOf reports the jail a subcommand was given, which is what netavark

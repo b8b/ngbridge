@@ -4,9 +4,10 @@
 //
 // Only the bridge driver is implemented. Podman allocates the addresses of a
 // container itself and hands them over as static addresses, so there is no IPAM
-// here, and DNS is left to the host, because aardvark-dns is Linux only. Port
-// mappings are published with pf redirection, in one anchor per network and
-// container, which `pf.conf` has to evaluate for both directions.
+// here. Port mappings are published with pf redirection, in one anchor per
+// network and container, which `pf.conf` has to evaluate for both directions,
+// and the names of the containers are served by aardvark-dns, whose config
+// files are written here.
 package netavark
 
 import (
@@ -19,12 +20,16 @@ import (
 // network options of one container, with the definitions of the networks it is
 // connected to appended under "network_info".
 type request struct {
-	ContainerID string             `json:"container_id"`
-	Networks    networks           `json:"networks"`
-	NetworkInfo map[string]network `json:"network_info"`
+	ContainerID   string             `json:"container_id"`
+	ContainerName string             `json:"container_name,omitempty"`
+	Networks      networks           `json:"networks"`
+	NetworkInfo   map[string]network `json:"network_info"`
 	// PortMappings are the ports podman publishes on the host for this
 	// container, which the setup redirects into the jail.
 	PortMappings []portMapping `json:"port_mappings,omitempty"`
+	// DNSServers are the resolvers this container uses, which a network that
+	// serves its own names hands to aardvark-dns.
+	DNSServers []string `json:"dns_servers,omitempty"`
 }
 
 // portMapping is one published port of a container.
@@ -89,6 +94,9 @@ type perNetworkOptions struct {
 	StaticMAC string `json:"static_mac,omitempty"`
 	// InterfaceName is the name of the interface inside the jail.
 	InterfaceName string `json:"interface_name"`
+	// Aliases are the additional names the container answers to in this
+	// network, when it serves names.
+	Aliases []string `json:"aliases,omitempty"`
 }
 
 // network is the definition of one network, as podman stores it: what "create"
@@ -123,6 +131,9 @@ type network struct {
 	// IPAMOptions name the address driver, "host-local" for the addresses podman
 	// allocates itself.
 	IPAMOptions map[string]string `json:"ipam_options,omitempty"`
+	// NetworkDNSServers are the resolvers a network with DNS forwards to
+	// instead of the ones of the host.
+	NetworkDNSServers []string `json:"network_dns_servers,omitempty"`
 	// Options are the driver options, "nat_table" and "mtu" are understood.
 	Options map[string]string `json:"options,omitempty"`
 }

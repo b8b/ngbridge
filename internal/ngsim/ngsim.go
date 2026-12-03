@@ -3,6 +3,8 @@ package ngsim
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -44,6 +46,11 @@ type Netgraph struct {
 	tables map[string][]string
 	// anchors are the rules of the pf anchors, by anchor name.
 	anchors map[string][]string
+	// stopped are the process ids the simulation reports as gone, which is what
+	// the pid file of a server that was killed leaves behind.
+	stopped map[int]bool
+	// aardvarkPID is the process id the simulated aardvark-dns writes.
+	aardvarkPID int
 	// socketHooks are the hooks of the socket node of the ngctl invocation that
 	// is running, through which a node created in that same invocation can be
 	// addressed. They belong to the process, so they are dropped when it ends.
@@ -53,10 +60,23 @@ type Netgraph struct {
 // New returns an empty netgraph.
 func New() *Netgraph {
 	return &Netgraph{
-		routes:  map[string][]string{},
-		tables:  map[string][]string{},
-		anchors: map[string][]string{},
+		routes:      map[string][]string{},
+		tables:      map[string][]string{},
+		anchors:     map[string][]string{},
+		stopped:     map[int]bool{},
+		aardvarkPID: 4242,
 	}
+}
+
+// StopProcess makes the simulation report a process as gone, which is what the
+// pid file of a server that died leaves behind.
+func (f *Netgraph) StopProcess(pid int) {
+	f.stopped[pid] = true
+}
+
+// AardvarkPID reports the process id the simulated aardvark-dns writes.
+func (f *Netgraph) AardvarkPID() int {
+	return f.aardvarkPID
 }
 
 // HideInterface removes an interface from what "ifconfig -l" reports, as if it
@@ -164,6 +184,12 @@ func (f *Netgraph) dispatch(ctx context.Context, stdin, name string, args ...str
 	}
 	if name == "pfctl" {
 		return nil, f.pfctl(stdin, args)
+	}
+	if name == "kill" {
+		return nil, f.kill(args)
+	}
+	if filepath.Base(name) == aardvarkBinary {
+		return nil, f.aardvark(args)
 	}
 	switch args[0] {
 	case "list":
@@ -419,6 +445,13 @@ func (f *Netgraph) pfctl(stdin string, args []string) error {
 	return nil
 }
 
+// aardvarkBinary is the name of the server the simulation starts for, and
+// aardvarkPIDFile is the file it writes its process id to.
+const (
+	aardvarkBinary  = "aardvark-dns"
+	aardvarkPIDFile = "aardvark.pid"
+)
+
 // rulesOf reads the rules of a ruleset the way pfctl does: comments and empty
 // lines are not rules.
 func rulesOf(ruleset string) []string {
@@ -431,6 +464,49 @@ func rulesOf(ruleset string) []string {
 		rules = append(rules, line)
 	}
 	return rules
+}
+
+// kill simulates "kill -HUP pid", which is how aardvark-dns is told to read its
+// configuration again.
+func (f *Netgraph) kill(args []string) error {
+	pid := ""
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		if pid != "" {
+			return fmt.Errorf("kill: more than one process id: %v", args)
+		}
+		pid = arg
+	}
+	if pid == "" {
+		return fmt.Errorf("kill: no process id: %v", args)
+	}
+	if f.stopped[f.aardvarkPID] && pid == strconv.Itoa(f.aardvarkPID) {
+		return fmt.Errorf("kill: %s: No such process", pid)
+	}
+	return nil
+}
+
+// aardvark simulates the start of aardvark-dns, which writes its process id into
+// the config directory it was given and keeps serving.
+func (f *Netgraph) aardvark(args []string) error {
+	config := ""
+	for i := 0; i < len(args); i++ {
+		if args[i] != "--config" || i+1 >= len(args) {
+			continue
+		}
+		config = args[i+1]
+		i++
+	}
+	if config == "" {
+		return fmt.Errorf("%s: no config directory given", aardvarkBinary)
+	}
+	if err := os.MkdirAll(config, 0o755); err != nil {
+		return err
+	}
+	pid := strconv.Itoa(f.aardvarkPID)
+	return os.WriteFile(filepath.Join(config, aardvarkPIDFile), []byte(pid), 0o644)
 }
 
 func (f *Netgraph) ifconfig(args []string) ([]byte, error) {
