@@ -376,16 +376,22 @@ holds a redirection and the translation that goes with it:
 
 ```
 rdr inet proto tcp from any to any port 8080 -> 10.88.0.2 port 80
-nat on podman0 inet proto tcp from 10.88.0.0/16 to 10.88.0.2 port 80 -> (podman0)
+nat on podman0 inet proto tcp from (podman0:network) to 10.88.0.2 port 80 -> (podman0)
 ```
 
-The `rdr` rule sends the connection into the jail. `to any` is what a mapping
-without a `host_ip` (or with `0.0.0.0`) publishes on, a mapping with one names
-that address instead. The `nat` rule is what makes the published port work for
-the other containers of the bridge: they reach it through the bridge, and the
-container would answer them directly, from an address they do not expect. pf
-has to see the answer, so the redirected traffic is translated again on its way
-out of the bridge, which is what the documented pf reflection setup does.
+The `rdr` rule sends the connection into the jail. It only redirects, so the
+filter rules of the host still see the translated connection and decide whether
+it gets through. `to any` is what a mapping without a `host_ip` (or with
+`0.0.0.0`) publishes on, a mapping with one names that address instead.
+
+The `nat` rule is what makes the published port work for the other containers of
+the bridge: they reach it through the bridge, and the container would answer
+them directly, from an address they do not expect. pf has to see the answer, so
+the redirected traffic is translated again on its way out of the bridge, which
+is what the documented pf reflection setup does. Its source is
+`(podman0:network)`, the network attached to the bridge, rather than the prefix
+of the container address: the containers that may reach the port are the ones
+of the bridge, and the rule follows the bridge when its addresses change.
 
 `pf.conf` has to evaluate the anchor for both kinds of translation:
 

@@ -38,13 +38,15 @@ func portAnchor(network, container string) string {
 // itself, whose address it does not expect. pf has to see the answer, and it
 // only does when the source is the bridge, so the redirected traffic is
 // translated again on its way out: pf applies that rule to the packet after the
-// redirection, which is what the documented pf reflection setup does.
+// redirection, which is what the documented pf reflection setup does. The
+// containers of the bridge are the ones of its network, which the rule takes
+// from the interface rather than from the prefix of the address, so that it
+// follows the bridge when its addresses change.
+//
+// The redirection does not pass, so the filter rules of the host still see the
+// translated connection and decide whether it gets through.
 func portRules(mappings []portMapping, address netAddress, bridge string) ([]string, error) {
 	containerIP := bareAddress(address.IPNet)
-	_, network, err := net.ParseCIDR(address.IPNet)
-	if err != nil {
-		return nil, fmt.Errorf("address %q: %w", address.IPNet, err)
-	}
 	rules := []string{}
 	for _, mapping := range mappings {
 		protocols, err := protocolsOf(mapping)
@@ -78,8 +80,8 @@ func portRules(mappings []portMapping, address netAddress, bridge string) ([]str
 					continue
 				}
 				rules = append(rules, fmt.Sprintf(
-					"nat on %s inet proto %s from %s to %s port %d -> (%s)",
-					bridge, protocol, network.String(), containerIP, port.container, bridge))
+					"nat on %s inet proto %s from (%s:network) to %s port %d -> (%s)",
+					bridge, protocol, bridge, containerIP, port.container, bridge))
 			}
 		}
 	}
