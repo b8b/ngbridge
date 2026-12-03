@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -50,6 +51,15 @@ func TestSetupPublishesPorts(t *testing.T) {
 	}
 	if rules := sim.Anchor(anchor); len(rules) != 0 {
 		t.Errorf("the teardown left the rules %v", rules)
+	}
+	cleared := false
+	for _, call := range sim.Calls() {
+		if strings.HasSuffix(call, "-F nat") {
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Errorf("the teardown did not clear the translation rules: %v", sim.Calls())
 	}
 	if err := plugin.teardown(ctx, req, "jail1"); err != nil {
 		t.Errorf("a repeated teardown failed: %v", err)
@@ -203,7 +213,7 @@ func TestTeardownToleratesAnAnchorThatIsGone(t *testing.T) {
 		t.Fatalf("setup: %v", err)
 	}
 	anchor := portAnchor("podman", "c0ffee")
-	if _, err := sim.Run(ctx, "pfctl", "-a", anchor, "-F", "all"); err != nil {
+	if _, err := sim.Run(ctx, "pfctl", "-a", anchor, "-F", "nat"); err != nil {
 		t.Fatalf("flush the anchor, which is what a pf.conf reload does: %v", err)
 	}
 	if err := plugin.teardown(ctx, req, "jail1"); err != nil {

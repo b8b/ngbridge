@@ -365,8 +365,10 @@ func routeKey(args []string) string {
 
 // pfctl simulates the pfctl invocations the commands issue: "-t table -T
 // add|delete address" for the addresses of a masquerading rule, and the
-// anchors, "-a anchor -f -" to load a ruleset and "-a anchor -F all" to flush
-// one. Like pfctl it refuses to flush an anchor that is not there.
+// anchors, "-a anchor -f -" to load a ruleset, "-a anchor -F nat" to clear its
+// translation rules and "-a anchor -F all" to clear the whole anchor, which
+// fails on the table step the way some kernels leave it. Like pfctl it refuses to
+// clear an anchor that is not there.
 func (f *Netgraph) pfctl(stdin string, args []string) error {
 	anchor := ""
 	table := ""
@@ -412,11 +414,17 @@ func (f *Netgraph) pfctl(stdin string, args []string) error {
 		case load:
 			f.anchors[anchor] = rulesOf(stdin)
 			return nil
-		case flush && command == "all":
+		case flush && (command == "nat" || command == "all"):
 			if _, exists := f.anchors[anchor]; !exists {
 				return fmt.Errorf("pfctl: No such anchor %s", anchor)
 			}
 			delete(f.anchors, anchor)
+			if command == "all" {
+				// The tables of an anchor that -F all also clears are not
+				// something every kernel serves, which is why the rules go
+				// with -F nat and the anchor is never cleared whole.
+				return fmt.Errorf("pfctl: Operation not supported by device")
+			}
 			return nil
 		}
 		return fmt.Errorf("pfctl: unsupported anchor arguments %v", args)

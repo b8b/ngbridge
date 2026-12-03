@@ -395,9 +395,10 @@ nat-anchor "netavark-rdr/*"
 ```
 
 The rules are loaded with `pfctl -a <anchor> -f -` and taken out again with
-`pfctl -a <anchor> -F all`. The anchor is part of the state file, so a teardown
-takes it out even after a `pf.conf` reload flushed it, which pfctl reports as a
-missing anchor.
+`pfctl -a <anchor> -F nat`, which clears the translation rulesets the anchor
+holds. `-F all` would also clear the anchor's tables, which nothing puts there and
+which not every kernel serves, and a `pf.conf` reload that flushed the anchor is
+not an error, which pfctl reports as a missing anchor.
 
 What is not published:
 

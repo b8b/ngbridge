@@ -158,11 +158,14 @@ func (p *plugin) publishPorts(ctx context.Context, anchor, comment string, rules
 	return nil
 }
 
-// clearPortAnchor takes the published ports out of pf. An anchor that is not
-// there is not an error: a `pf.conf` reload flushes the anchors, and a teardown
-// after it has nothing left to do.
+// clearPortAnchor takes the published ports out of pf. The anchor holds
+// translation rules only, so the nat ruleset is what goes: `-F all` would also
+// flush the anchor's tables, which nothing puts there and which not every kernel
+// serves, failing the clear after the rules are already gone. An anchor that is
+// not there is not an error either: a `pf.conf` reload flushes the anchors, and a
+// teardown after it has nothing left to do.
 func (p *plugin) clearPortAnchor(ctx context.Context, anchor string) error {
-	if _, err := p.run(ctx, "pfctl", "-a", anchor, "-F", "all"); err != nil && !noSuchAnchor(err) {
+	if _, err := p.run(ctx, "pfctl", "-a", anchor, "-F", "nat"); err != nil && !noSuchAnchor(err) {
 		return fmt.Errorf("clear the pf anchor %q: %w", anchor, err)
 	}
 	return nil
