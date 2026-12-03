@@ -11,22 +11,37 @@ import (
 )
 
 const (
-	// portForwardAnchor is the anchor point the published ports are attached
-	// to, which pf.conf has to evaluate for both directions with
-	// `rdr-anchor "netavark-rdr/*"` and `nat-anchor "netavark-rdr/*"`.
-	portForwardAnchor = "netavark-rdr"
+	// anchorPrefix marks the anchors of this command below the anchor point of
+	// the network, so that they can be told apart from the ones the portmap
+	// plugin of the CNI plugins writes there.
+	anchorPrefix = "ngb_"
 	// publishedAddress is the destination a mapping without a host address is
 	// published on: the addresses of the host, which pf expands when the anchor
 	// is loaded. `any` would also take connections that merely cross the host.
 	publishedAddress = "self"
+	// anchorPathSize is what pfctl takes for an anchor path, since it keeps it in
+	// a pf_anchor name of 64 bytes.
+	anchorPathSize = 63
 )
 
 // portAnchor reports the pf anchor the published ports of one network of one
-// container live in. The name is a hash of the two, because pf keeps an anchor
-// name in 64 bytes and the id of a container alone takes 64 of them.
-func portAnchor(network, container string) string {
+// container live in: below the anchor point of the network, marked with the
+// prefix of this command. The rest is a hash of network and container, because
+// pf keeps an anchor path in 64 bytes and the id of a container alone takes 64
+// of them.
+func portAnchor(root, network, container string) string {
 	sum := sha256.Sum256([]byte(network + "/" + container))
-	return portForwardAnchor + "/" + hex.EncodeToString(sum[:16])
+	return root + "/" + anchorPrefix + hex.EncodeToString(sum[:16])
+}
+
+// checkAnchor reports an anchor pfctl would refuse.
+func checkAnchor(anchor string) error {
+	if anchor == "" || len(anchor) > anchorPathSize || strings.ContainsAny(anchor, " \t\n") ||
+		strings.HasPrefix(anchor, "/") || strings.HasSuffix(anchor, "/") {
+		return fmt.Errorf("%q is not an anchor pfctl takes, it has to be a path of at most %d bytes",
+			anchor, anchorPathSize)
+	}
+	return nil
 }
 
 // portRules reports the rules that publish the port mappings of one container

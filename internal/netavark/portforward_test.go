@@ -26,7 +26,7 @@ func TestSetupPublishesPorts(t *testing.T) {
 		t.Fatalf("setup: %v", err)
 	}
 
-	anchor := portAnchor("podman", "c0ffee")
+	anchor := portAnchor(defaultNatAnchor, "podman", "c0ffee")
 	want := []string{
 		"rdr inet proto tcp from any to self port 8080 -> 10.88.0.2 port 80",
 		"nat on podman0 inet proto tcp from (podman0:network) to 10.88.0.2 port 80 -> (podman0)",
@@ -35,9 +35,9 @@ func TestSetupPublishesPorts(t *testing.T) {
 	if rules := sim.Anchor(anchor); !slices.Equal(rules, want) {
 		t.Errorf("anchor rules %v, want %v", rules, want)
 	}
-	if attached := sim.AttachedAnchors(portForwardAnchor); !slices.Equal(attached, []string{anchor}) {
+	if attached := sim.AttachedAnchors(defaultNatAnchor); !slices.Equal(attached, []string{anchor}) {
 		t.Errorf("the anchors attached below %q are %v, want %q",
-			portForwardAnchor, attached, anchor)
+			defaultNatAnchor, attached, anchor)
 	}
 	state, exists, err := loadState(plugin.configDir, "podman", "c0ffee")
 	if err != nil || !exists {
@@ -93,7 +93,7 @@ func TestSetupPublishesTheRangeAndEveryProtocol(t *testing.T) {
 					protocol, ports[1]))
 		}
 	}
-	if rules := sim.Anchor(portAnchor("podman", "c0ffee")); !slices.Equal(rules, want) {
+	if rules := sim.Anchor(portAnchor(defaultNatAnchor, "podman", "c0ffee")); !slices.Equal(rules, want) {
 		t.Errorf("anchor rules %v, want %v", rules, want)
 	}
 }
@@ -115,7 +115,7 @@ func TestSetupPublishesOnTheNamedHostAddress(t *testing.T) {
 		"nat on podman0 inet proto tcp from (podman0:network) to 10.88.0.2 port 80 -> (podman0)",
 		"nat on podman0 inet proto tcp from (lo0) to 10.88.0.2 port 80 -> (podman0)",
 	}
-	if rules := sim.Anchor(portAnchor("podman", "c0ffee")); !slices.Equal(rules, want) {
+	if rules := sim.Anchor(portAnchor(defaultNatAnchor, "podman", "c0ffee")); !slices.Equal(rules, want) {
 		t.Errorf("anchor rules %v, want %v", rules, want)
 	}
 }
@@ -155,7 +155,7 @@ func TestSetupPublishesNothing(t *testing.T) {
 			if _, err := plugin.setup(ctx, req, "jail1"); err != nil {
 				t.Fatalf("setup: %v", err)
 			}
-			if attached := sim.AttachedAnchors(portForwardAnchor); len(attached) != 0 {
+			if attached := sim.AttachedAnchors(defaultNatAnchor); len(attached) != 0 {
 				t.Errorf("the setup published ports in %v", attached)
 			}
 			state, _, err := loadState(plugin.configDir, "podman", "c0ffee")
@@ -189,7 +189,7 @@ func TestSetupRejectsPortMappings(t *testing.T) {
 			if _, err := plugin.setup(ctx, req, "jail1"); err == nil {
 				t.Fatal("setup published a mapping it should have refused")
 			}
-			if attached := sim.AttachedAnchors(portForwardAnchor); len(attached) != 0 {
+			if attached := sim.AttachedAnchors(defaultNatAnchor); len(attached) != 0 {
 				t.Errorf("the failed setup left the anchors %v", attached)
 			}
 			if _, exists, err := loadState(plugin.configDir, "podman", "c0ffee"); err != nil || exists {
@@ -216,7 +216,7 @@ func TestTeardownToleratesAnAnchorThatIsGone(t *testing.T) {
 	if _, err := plugin.setup(ctx, req, "jail1"); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
-	anchor := portAnchor("podman", "c0ffee")
+	anchor := portAnchor(defaultNatAnchor, "podman", "c0ffee")
 	if _, err := sim.Run(ctx, "pfctl", "-a", anchor, "-F", "nat"); err != nil {
 		t.Fatalf("flush the anchor, which is what a pf.conf reload does: %v", err)
 	}
@@ -244,7 +244,7 @@ func TestSetupReplacesStalePortRules(t *testing.T) {
 		"nat on podman0 inet proto tcp from (podman0:network) to 10.88.0.7 port 90 -> (podman0)",
 		"nat on podman0 inet proto tcp from (lo0) to 10.88.0.7 port 90 -> (podman0)",
 	}
-	if rules := sim.Anchor(portAnchor("podman", "c0ffee")); !slices.Equal(rules, want) {
+	if rules := sim.Anchor(portAnchor(defaultNatAnchor, "podman", "c0ffee")); !slices.Equal(rules, want) {
 		t.Errorf("anchor rules %v, want %v", rules, want)
 	}
 }
@@ -265,5 +265,69 @@ func TestRequestReadsPortMappings(t *testing.T) {
 	}}
 	if !slices.Equal(req.PortMappings, want) {
 		t.Errorf("port mappings %+v, want %+v", req.PortMappings, want)
+	}
+}
+
+func TestSetupPublishesBelowTheAnchorOfTheNetwork(t *testing.T) {
+	ctx := context.Background()
+	plugin, sim := newTestPlugin(t)
+	req := publishedRequest(portMapping{HostPort: 8080, ContainerPort: 80})
+	withNetwork(req, func(n *network) { n.Options = map[string]string{natAnchorOption: "test-rdr"} })
+
+	if _, err := plugin.setup(ctx, req, "jail1"); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	anchor := portAnchor("test-rdr", "podman", "c0ffee")
+	if rules := sim.Anchor(anchor); len(rules) == 0 {
+		t.Errorf("the network's anchor holds no rules: %v", sim.AttachedAnchors("test-rdr"))
+	}
+	if attached := sim.AttachedAnchors("test-rdr"); !slices.Equal(attached, []string{anchor}) {
+		t.Errorf("the anchors below test-rdr are %v, want %q", attached, anchor)
+	}
+	if attached := sim.AttachedAnchors(defaultNatAnchor); len(attached) != 0 {
+		t.Errorf("the default anchor point was used as well: %v", attached)
+	}
+}
+
+func TestSetupPublishesNoPortsWithoutAnAnchor(t *testing.T) {
+	ctx := context.Background()
+	plugin, sim := newTestPlugin(t)
+	req := publishedRequest(portMapping{HostPort: 8080, ContainerPort: 80})
+	withNetwork(req, func(n *network) { n.Options = map[string]string{natAnchorOption: ""} })
+
+	if _, err := plugin.setup(ctx, req, "jail1"); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	if attached := sim.AttachedAnchors(defaultNatAnchor); len(attached) != 0 {
+		t.Errorf("the setup published ports in %v", attached)
+	}
+	state, _, err := loadState(plugin.configDir, "podman", "c0ffee")
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+	if state.PortAnchor != "" {
+		t.Errorf("the state names the anchor %q", state.PortAnchor)
+	}
+}
+
+func TestSetupRejectsAnAnchorPFctlWouldNotTake(t *testing.T) {
+	ctx := context.Background()
+	plugin, sim := newTestPlugin(t)
+	req := publishedRequest(portMapping{HostPort: 8080, ContainerPort: 80})
+	withNetwork(req, func(n *network) {
+		n.Options = map[string]string{natAnchorOption: strings.Repeat("a", anchorPathSize)}
+	})
+
+	if _, err := plugin.setup(ctx, req, "jail1"); err == nil {
+		t.Fatal("setup accepted an anchor pfctl cannot take")
+	}
+	if attached := sim.AttachedAnchors(defaultNatAnchor); len(attached) != 0 {
+		t.Errorf("the failed setup left the anchors %v", attached)
+	}
+	if _, exists, err := loadState(plugin.configDir, "podman", "c0ffee"); err != nil || exists {
+		t.Errorf("the failed setup left state behind: %v", err)
+	}
+	if ports, err := plugin.manager.Ports(ctx, "podman0"); err == nil && len(ports) != 0 {
+		t.Errorf("the failed setup left the ports %v", ports)
 	}
 }

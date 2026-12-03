@@ -134,7 +134,8 @@ type network struct {
 	// NetworkDNSServers are the resolvers a network with DNS forwards to
 	// instead of the ones of the host.
 	NetworkDNSServers []string `json:"network_dns_servers,omitempty"`
-	// Options are the driver options, "nat_table" and "mtu" are understood.
+	// Options are the driver options, "nat_table", "nat_anchor" and "mtu" are
+	// understood.
 	Options map[string]string `json:"options,omitempty"`
 }
 

@@ -26,6 +26,13 @@ const (
 	// defaultNatTable is the table a masqueraded network uses when it names
 	// none, which is the one the CNI plugin fills as well.
 	defaultNatTable = "cni-nat"
+	// natAnchorOption is the network option that names the pf anchor point the
+	// published ports are attached to, which `pf.conf` has to evaluate for
+	// redirections and translations. An empty value publishes no ports.
+	natAnchorOption = "nat_anchor"
+	// defaultNatAnchor is the anchor point a network uses when it names none,
+	// which is the one the portmap plugin of the CNI plugins writes to as well.
+	defaultNatAnchor = "cni-rdr"
 	// mtuOption is the network option that overrides the MTU of the container
 	// interfaces.
 	mtuOption = "mtu"
@@ -174,11 +181,17 @@ func (p *plugin) setupNetwork(ctx context.Context, req *request, name string, op
 	// on the one address a network gives a container. They are built before
 	// anything is touched, so that a mapping this command refuses does not leave
 	// a port and an address in the masquerading table behind.
+	anchor := ""
 	rules := []string{}
 	if !network.Internal && len(req.PortMappings) > 0 {
-		rules, err = portRules(req.PortMappings, addresses[0], bridgeName)
-		if err != nil {
-			return statusBlock{}, State{}, fmt.Errorf("network %q: %w", name, err)
+		if root := natAnchorOf(network); root != "" {
+			anchor = portAnchor(root, name, req.ContainerID)
+			if err := checkAnchor(anchor); err != nil {
+				return statusBlock{}, State{}, fmt.Errorf("network %q: %w", name, err)
+			}
+			if rules, err = portRules(req.PortMappings, addresses[0], bridgeName); err != nil {
+				return statusBlock{}, State{}, fmt.Errorf("network %q: %w", name, err)
+			}
 		}
 	}
 	// A port left behind by an earlier invocation is removed first, which is
@@ -223,7 +236,7 @@ func (p *plugin) setupNetwork(ctx context.Context, req *request, name string, op
 		return statusBlock{}, State{}, err
 	}
 	if len(rules) > 0 {
-		state.PortAnchor = portAnchor(name, req.ContainerID)
+		state.PortAnchor = anchor
 		comment := fmt.Sprintf("network %s, container %s", name, req.ContainerID)
 		if err := p.publishPorts(ctx, state.PortAnchor, comment, rules); err != nil {
 			_ = p.teardownState(ctx, state)
@@ -542,6 +555,17 @@ func natTableOf(network network) string {
 		return ""
 	}
 	return defaultNatTable
+}
+
+// natAnchorOf reports the anchor point the published ports of a network are
+// attached to, empty when it publishes none. A network that names an anchor
+// point uses that one, a network that names the empty one publishes nothing, and
+// everything else uses defaultNatAnchor.
+func natAnchorOf(network network) string {
+	if anchor, named := network.Options[natAnchorOption]; named {
+		return anchor
+	}
+	return defaultNatAnchor
 }
 
 // mtuOf reports the MTU a network asks for, zero when it asks for none.

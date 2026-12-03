@@ -369,10 +369,18 @@ What is not served:
 ### Ports
 
 `port_mappings` are published with pf, in one anchor per network and container.
-The anchor is `netavark-rdr/` plus a hash of the network and the container id,
-because pf keeps an anchor name in 64 bytes and the id of a container alone
-takes 64. For every port of every mapping, for every protocol of it, the anchor
-holds a redirection and the translation that goes with it:
+The anchor point is the network's `nat_anchor` option, `cni-rdr` when it names
+none, which is also the point the portmap plugin of the CNI plugins writes to;
+a network that names the empty anchor point publishes nothing. The option is
+part of the network definition, in
+`/usr/local/etc/containers/networks/<name>.json`, since podman refuses a bridge
+option it does not know on the command line.
+
+Below the anchor point, `ngb_` and a hash of the network and the container id
+name the anchor of one container: the prefix so that the two can be told apart,
+and the hash because pf keeps an anchor path in 64 bytes and the id of a
+container alone takes 64. For every port of every mapping, for every protocol of
+it, the anchor holds a redirection and the translations that go with it:
 
 ```
 rdr inet proto tcp from any to self port 8080 -> 10.88.0.2 port 80
@@ -412,8 +420,8 @@ before pf is enabled (`sysctl net.pf.filter_local=1`, then restart pf, with
 `pf.conf` has to evaluate the anchor for both kinds of translation:
 
 ```
-rdr-anchor "netavark-rdr/*"
-nat-anchor "netavark-rdr/*"
+rdr-anchor "cni-rdr/*"
+nat-anchor "cni-rdr/*"
 ```
 
 The rules are loaded with `pfctl -a <anchor> -f -` and taken out again with
